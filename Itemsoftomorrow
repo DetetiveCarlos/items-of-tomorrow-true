@@ -1,0 +1,554 @@
+rootProject.name = 'ItemsOfTomorrow'
+
+plugins {
+    id 'java'
+}
+
+group = 'me.items.tomorrow'
+version = '1.0.0'
+
+repositories {
+    mavenCentral()
+
+    maven {
+        url = 'https://repo.papermc.io/repository/maven-public/'
+    }
+}
+
+dependencies {
+    compileOnly 'io.papermc.paper:paper-api:26.3-R0.1-SNAPSHOT'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+name: ItemsOfTomorrow
+version: 1.0.0
+main: me.items.tomorrow.ItemsOfTomorrow
+api-version: '26.3'
+author: Carlos
+
+commands:
+  itemsoftomorrow:
+    description: Entrega os itens lendários.
+    usage: /Itemsoftomorrow <player> <item> <quantidade>
+    permission: itemsoftomorrow.admin
+
+permissions:
+  itemsoftomorrow.admin:
+    description: Permite entregar os itens.
+    default: op
+
+cooldowns:
+  tomorrow-sword: 18
+  dragon-crystal: 15
+
+crazy-sword:
+  healing: 5
+  regeneration-duration: 5
+  regeneration-amplifier: 1
+
+visuals:
+  tomorrow-sword-pulses:
+    - 5
+    - 16
+    - 27
+
+  dragon-crystal-particles: 35
+
+package me.items.tomorrow;
+
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.Particle;
+import org.bukkit.World;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.NamespacedKey;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.Vector;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+public final class ItemsOfTomorrow extends JavaPlugin implements Listener {
+
+    private NamespacedKey itemKey;
+
+    private final Map<UUID, Long> tomorrowCooldown = new HashMap<>();
+    private final Map<UUID, Long> dragonCooldown = new HashMap<>();
+
+    private static final String TOMORROW_SWORD = "tomorrow_sword";
+    private static final String CRAZY_SWORD = "crazy_sword";
+    private static final String DRAGON_CRYSTAL = "dragon_crystal";
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+
+        itemKey = new NamespacedKey(this, "legendary_item");
+
+        Bukkit.getPluginManager().registerEvents(this, this);
+
+        getLogger().info("Items of tomorrow ativado!");
+    }
+
+    @Override
+    public void onDisable() {
+        tomorrowCooldown.clear();
+        dragonCooldown.clear();
+
+        getLogger().info("Items of tomorrow desativado!");
+    }
+
+    // ==================================================
+    // CRIAÇÃO DOS ITENS
+    // ==================================================
+
+    private ItemStack createItem(String id) {
+
+        Material material;
+        String name;
+        String description;
+
+        switch (id) {
+
+            case TOMORROW_SWORD:
+                material = Material.GOLDEN_SWORD;
+                name = "Espada do Amanhã";
+                description = "§7Libera pulsos de energia dourada.";
+                break;
+
+            case CRAZY_SWORD:
+                material = Material.COPPER_SWORD;
+                name = "Crazy Sword";
+                description = "§aUma espada que restaura a vida.";
+                break;
+
+            case DRAGON_CRYSTAL:
+                material = Material.AMETHYST_SHARD;
+                name = "Cristal Dracônico";
+                description = "§5Energia visual de um dragão ancestral.";
+                break;
+
+            default:
+                return null;
+        }
+
+        ItemStack item = new ItemStack(material);
+        ItemMeta meta = item.getItemMeta();
+
+        meta.displayName(
+                Component.text(name, NamedTextColor.GOLD)
+        );
+
+        meta.lore(java.util.List.of(
+                Component.text(description, NamedTextColor.GRAY),
+                Component.text("Item lendário", NamedTextColor.DARK_PURPLE)
+        ));
+
+        meta.setUnbreakable(true);
+
+        meta.getPersistentDataContainer().set(
+                itemKey,
+                PersistentDataType.STRING,
+                id
+        );
+
+        item.setItemMeta(meta);
+
+        return item;
+    }
+
+    private String getItemId(ItemStack item) {
+
+        if (item == null || !item.hasItemMeta()) {
+            return null;
+        }
+
+        return item.getItemMeta()
+                .getPersistentDataContainer()
+                .get(itemKey, PersistentDataType.STRING);
+    }
+
+    // ==================================================
+    // COMANDO
+    // /Itemsoftomorrow <player> <item> <quantidade>
+    // ==================================================
+
+    @Override
+    public boolean onCommand(
+            CommandSender sender,
+            Command command,
+            String label,
+            String[] args
+    ) {
+
+        if (args.length != 3) {
+            sender.sendMessage("§cUso: /Itemsoftomorrow <player> <item> <quantidade>");
+            sender.sendMessage("§7Itens: tomorrow_sword, crazy_sword, dragon_crystal");
+            return true;
+        }
+
+        Player target = Bukkit.getPlayerExact(args[0]);
+
+        if (target == null) {
+            sender.sendMessage("§cJogador não encontrado ou offline.");
+            return true;
+        }
+
+        String id = args[1].toLowerCase();
+
+        int amount;
+
+        try {
+            amount = Integer.parseInt(args[2]);
+        } catch (NumberFormatException exception) {
+            sender.sendMessage("§cQuantidade inválida.");
+            return true;
+        }
+
+        if (amount <= 0 || amount > 2304) {
+            sender.sendMessage("§cA quantidade deve estar entre 1 e 2304.");
+            return true;
+        }
+
+        ItemStack baseItem = createItem(id);
+
+        if (baseItem == null) {
+            sender.sendMessage("§cItem inválido.");
+            sender.sendMessage("§7Itens: tomorrow_sword, crazy_sword, dragon_crystal");
+            return true;
+        }
+
+        int remaining = amount;
+
+        while (remaining > 0) {
+
+            int stackAmount = Math.min(
+                    remaining,
+                    baseItem.getMaxStackSize()
+            );
+
+            ItemStack stack = baseItem.clone();
+            stack.setAmount(stackAmount);
+
+            Map<Integer, ItemStack> leftovers =
+                    target.getInventory().addItem(stack);
+
+            for (ItemStack leftover : leftovers.values()) {
+                target.getWorld().dropItemNaturally(
+                        target.getLocation(),
+                        leftover
+                );
+            }
+
+            remaining -= stackAmount;
+        }
+
+        sender.sendMessage(
+                "§aVocê entregou " + amount + "x " + id +
+                " para " + target.getName() + "."
+        );
+
+        target.sendMessage(
+                "§6Você recebeu " + amount + "x " + id + "!"
+        );
+
+        return true;
+    }
+
+    // ==================================================
+    // ESPADA DO AMANHÃ
+    // ==================================================
+
+    @EventHandler
+    public void onTomorrowSwordUse(PlayerInteractEvent event) {
+
+        if (!isRightClick(event.getAction())) {
+            return;
+        }
+
+        Player player = event.getPlayer();
+
+        if (!TOMORROW_SWORD.equals(
+                getItemId(event.getItem())
+        )) {
+            return;
+        }
+
+        event.setCancelled(true);
+
+        if (isOnCooldown(player, tomorrowCooldown)) {
+            return;
+        }
+
+        int cooldown = getConfig().getInt(
+                "cooldowns.tomorrow-sword",
+                18
+        );
+
+        tomorrowCooldown.put(
+                player.getUniqueId(),
+                System.currentTimeMillis() + cooldown * 1000L
+        );
+
+        player.sendMessage("§6A Espada do Amanhã liberou sua energia!");
+
+        int[] pulses = getConfig().getIntegerList(
+                "visuals.tomorrow-sword-pulses"
+        ).stream().mapToInt(Integer::intValue).toArray();
+
+        if (pulses.length == 0) {
+            pulses = new int[]{5, 16, 27};
+        }
+
+        for (int tick : pulses) {
+
+            new BukkitRunnable() {
+                @Override
+                public void run() {
+
+                    if (!player.isOnline()) {
+                        cancel();
+                        return;
+                    }
+
+                    Location location = player.getLocation();
+
+                    player.getWorld().spawnParticle(
+                            Particle.END_ROD,
+                            location.clone().add(0, 1, 0),
+                            35,
+                            0.6,
+                            0.7,
+                            0.6,
+                            0.04
+                    );
+
+                    player.getWorld().spawnParticle(
+                            Particle.GLOW,
+                            location.clone().add(0, 1, 0),
+                            20,
+                            0.5,
+                            0.5,
+                            0.5,
+                            0
+                    );
+
+                }
+            }.runTaskLater(this, tick);
+        }
+    }
+
+    // ==================================================
+    // CRAZY SWORD
+    // ==================================================
+
+    @EventHandler
+    public void onCrazySwordHit(EntityDamageByEntityEvent event) {
+
+        if (!(event.getDamager() instanceof Player player)) {
+            return;
+        }
+
+        if (!(event.getEntity() instanceof LivingEntity target)) {
+            return;
+        }
+
+        ItemStack heldItem = player.getInventory().getItemInMainHand();
+
+        if (!CRAZY_SWORD.equals(getItemId(heldItem))) {
+            return;
+        }
+
+        event.setCancelled(true);
+
+        double healing = getConfig().getDouble(
+                "crazy-sword.healing",
+                5.0
+        );
+
+        double maxHealth = target.getAttribute(
+                org.bukkit.attribute.Attribute.MAX_HEALTH
+        ).getValue();
+
+        target.setHealth(
+                Math.min(maxHealth, target.getHealth() + healing)
+        );
+
+        int duration = getConfig().getInt(
+                "crazy-sword.regeneration-duration",
+                5
+        );
+
+        int amplifier = getConfig().getInt(
+                "crazy-sword.regeneration-amplifier",
+                1
+        );
+
+        target.addPotionEffect(
+                new org.bukkit.potion.PotionEffect(
+                        org.bukkit.potion.PotionEffectType.REGENERATION,
+                        duration * 20,
+                        amplifier,
+                        false,
+                        true,
+                        true
+                )
+        );
+
+        World world = target.getWorld();
+
+        world.spawnParticle(
+                Particle.HEART,
+                target.getLocation().add(0, 1.2, 0),
+                12,
+                0.5,
+                0.6,
+                0.5,
+                0.1
+        );
+
+        player.sendMessage("§aCrazy Sword: cura aplicada!");
+    }
+
+    // ==================================================
+    // CRISTAL DRACÔNICO
+    // ==================================================
+
+    @EventHandler
+    public void onDragonCrystalUse(PlayerInteractEvent event) {
+
+        if (!isRightClick(event.getAction())) {
+            return;
+        }
+
+        Player player = event.getPlayer();
+
+        if (!DRAGON_CRYSTAL.equals(
+                getItemId(event.getItem())
+        )) {
+            return;
+        }
+
+        event.setCancelled(true);
+
+        if (isOnCooldown(player, dragonCooldown)) {
+            return;
+        }
+
+        int cooldown = getConfig().getInt(
+                "cooldowns.dragon-crystal",
+                15
+        );
+
+        dragonCooldown.put(
+                player.getUniqueId(),
+                System.currentTimeMillis() + cooldown * 1000L
+        );
+
+        Location eye = player.getEyeLocation();
+        Vector direction = eye.getDirection().normalize();
+
+        World world = player.getWorld();
+
+        for (int i = 1; i <= 12; i++) {
+
+            Location point = eye.clone().add(
+                    direction.clone().multiply(i * 0.35)
+            );
+
+            world.spawnParticle(
+                    Particle.PORTAL,
+                    point,
+                    12,
+                    0.25,
+                    0.25,
+                    0.25,
+                    0.05
+            );
+
+            world.spawnParticle(
+                    Particle.WITCH,
+                    point,
+                    5,
+                    0.2,
+                    0.2,
+                    0.2,
+                    0.02
+            );
+        }
+
+        world.spawnParticle(
+                Particle.END_ROD,
+                eye.clone().add(direction.clone().multiply(4)),
+                30,
+                0.5,
+                0.5,
+                0.5,
+                0.08
+        );
+
+        player.sendMessage("§5O Cristal Dracônico liberou sua energia!");
+    }
+
+    // ==================================================
+    // UTILITÁRIOS
+    // ==================================================
+
+    private boolean isRightClick(Action action) {
+
+        return action == Action.RIGHT_CLICK_AIR
+                || action == Action.RIGHT_CLICK_BLOCK;
+    }
+
+    private boolean isOnCooldown(
+            Player player,
+            Map<UUID, Long> cooldowns
+    ) {
+
+        Long expiration = cooldowns.get(player.getUniqueId());
+
+        if (expiration == null) {
+            return false;
+        }
+
+        if (System.currentTimeMillis() >= expiration) {
+            cooldowns.remove(player.getUniqueId());
+            return false;
+        }
+
+        long remaining = (expiration - System.currentTimeMillis() + 999) / 1000;
+
+        player.sendMessage(
+                "§cAguarde " + remaining + " segundo(s) para usar novamente."
+        );
+
+        return true;
+    }
+}
